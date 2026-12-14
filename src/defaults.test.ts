@@ -28,17 +28,17 @@ function oldState(): AppState {
 }
 
 describe('default rules', () => {
-  it('are ETF + semis-only 200-week + individual stocks, with a 3% lower-BB rule and no 1-share rule', () => {
+  it('are ETF + semis-only 200-week + individual stocks, with a 5% lower-BB rule and no 1-share rule', () => {
     expect([...new Set(DEFAULT_RULES.map((r) => r.group))]).toEqual(['ETF', '반도체', '개별']);
     expect(DEFAULT_RULES.filter((r) => r.group === '반도체').map((r) => r.id)).toEqual(['semi-200w']);
     const bbRules = DEFAULT_RULES.filter((r) => r.type === 'signal');
-    expect(bbRules.map((r) => [r.group, r.percent])).toEqual([['ETF', 3]]);
+    expect(bbRules.map((r) => [r.group, r.percent])).toEqual([['ETF', 5]]);
     expect(DEFAULT_RULES.some((r) => r.type === 'fixed')).toBe(false);
   });
 });
 
 describe('BB-dip', () => {
-  it('is the default name for the 3% lower-band rule', () => {
+  it('is the default name for the 5% lower-band rule', () => {
     expect(DEFAULT_RULES.find((r) => r.type === 'signal')?.name).toBe('BB-dip');
   });
 
@@ -57,7 +57,7 @@ describe('migrateRules', () => {
   it('from rev 1: 3% lower BB, no 1-share rule, Nasdaq → ETF, duplicate semis rules removed', () => {
     const s = migrateRules(oldState(), 1);
     const byId = (id: string) => s.rules.find((r) => r.id === id);
-    expect(byId('ndx-bb')).toMatchObject({ group: 'ETF', percent: 3 });
+    expect(byId('ndx-bb')).toMatchObject({ group: 'ETF', percent: 5 });
     expect(byId('ndx-2')?.group).toBe('ETF');
     expect(byId('ndx-2')?.note).toMatch(/Semis: only after/);
     expect(byId('semi-2')).toBeUndefined();
@@ -86,5 +86,67 @@ describe('migrateRules', () => {
     const s = oldState();
     s.rules[1] = { ...s.rules[1], percent: 4 };
     expect(migrateRules(s, 1).rules.find((r) => r.id === 'ndx-bb')?.percent).toBe(4);
+  });
+});
+
+describe('rev 5 (Dec 1, 2026)', () => {
+  const rev4State = (bbPercent: number): AppState => {
+    const s = initialState();
+    return {
+      ...s,
+      logs: [],
+      rules: [
+        rule('etf-1', 'ETF', { name: '20-day MA touch', percent: 5, days: 1, note: 'Semis: only after the semiconductor index has broken below its 20-week MA.' }),
+        rule('etf-bb', 'ETF', {
+          name: 'BB-dip',
+          type: 'signal',
+          percent: bbPercent,
+          days: 0,
+          note: 'Changed Nov 21, 2026: 3% per signal (was 2%). Sized by amount now, not 1 share a day.\nEach buy is 3% of your cash balance at that moment, so buys get smaller as cash goes down.',
+        }),
+        rule('stock-1', '개별', { name: '20-day MA touch', percent: 10, days: 1 }), // 사용자가 바꾼 20일선 규칙
+      ],
+      settings: { ...s.settings, rulesRev: 4 },
+    };
+  };
+
+  it('default BB-dip note says 5% and the 20-day rules are optional', () => {
+    const bbRule = DEFAULT_RULES.find((r) => r.type === 'signal')!;
+    expect(bbRule.note).toMatch(/5% of your cash balance at that moment/);
+    expect(bbRule.note).not.toMatch(/3% per signal \(was 2%\)/);
+    expect(bbRule.note).not.toMatch(/5-day MA/);
+    expect(DEFAULT_RULES.filter((r) => r.name === '20-day MA touch').every((r) => /Optional/.test(r.note))).toBe(true);
+    expect(DEFAULT_RULES.filter((r) => r.name === '50-day MA touch').some((r) => /Optional/.test(r.note))).toBe(false);
+  });
+
+  it('moves a 3% BB-dip to 5%, rewrites its note, tags the default 20-day rule, and logs both', () => {
+    const s = migrateRules(rev4State(3), 4);
+    const bbRule = s.rules.find((r) => r.id === 'etf-bb')!;
+    expect(bbRule.percent).toBe(5);
+    expect(bbRule.note).toMatch(/5% of your cash balance at that moment/);
+    expect(bbRule.note).toMatch(/was 3%/);
+    expect(bbRule.note).not.toMatch(/3% of your cash balance|was 2%/);
+    expect(s.rules.find((r) => r.id === 'etf-1')?.note).toMatch(/Semis: only after[\s\S]*Optional/);
+    expect(s.logs).toHaveLength(2);
+    expect(s.settings.rulesRev).toBe(5);
+  });
+
+  it('drops the old "5-day MA at its lowest" condition from the BB-dip note, even when the % was changed', () => {
+    const OLD = 'Below the 200-day MA, after RSI has dropped under 30 at least once: the 5-day MA is at its lowest and price touches the lower Bollinger Band. Buy on every day that meets this.';
+    const s0 = rev4State(4);
+    s0.rules = s0.rules.map((r) => (r.id === 'etf-bb' ? { ...r, note: `Semis: only after the semiconductor index has broken below its 20-week MA.\n${OLD}` } : r));
+    const s = migrateRules(s0, 4);
+    const bbRule = s.rules.find((r) => r.id === 'etf-bb')!;
+    expect(bbRule.percent).toBe(4);
+    expect(bbRule.note).not.toMatch(/5-day MA/);
+    expect(bbRule.note).toMatch(/Semis: only after[\s\S]*price touches the lower Bollinger Band/);
+    expect(s.logs.some((l) => l.detail.includes('5-day MA'))).toBe(true);
+  });
+
+  it('leaves a BB-dip % or 20-day rule the user changed', () => {
+    const s = migrateRules(rev4State(4), 4);
+    expect(s.rules.find((r) => r.id === 'etf-bb')?.percent).toBe(4);
+    expect(s.rules.find((r) => r.id === 'stock-1')?.note).toBe('');
+    expect(s.logs).toHaveLength(1); // ETF 20일선 메모만
   });
 });

@@ -3,13 +3,22 @@ import type { AppState, LogItem, Rule, RuleGroup, Ticker } from './types';
 import { nowIso, uid } from './util';
 
 const SEMI_PRE = 'Precondition: only when the semiconductor index has broken below its 20-week MA.';
-const BB_NOTE =
+/** 2026-12-01 전까지의 조건 (5일선 최하단 포함) */
+const OLD_BB_NOTE =
   'Below the 200-day MA, after RSI has dropped under 30 at least once: the 5-day MA is at its lowest and price touches the lower Bollinger Band. Buy on every day that meets this.';
+/** 2026-12-01: '5일선 최하단' 조건 삭제 (BB 하단 터치로 대체) */
+const BB_NOTE =
+  'Below the 200-day MA, after RSI has dropped under 30 at least once: price touches the lower Bollinger Band. Buy on every day that meets this.';
 /** 2026-11-21 규칙 변경: 볼밴 하단 매수는 하루 1주가 아니라 비중 3% (금액 기준) */
 const BB_CHANGE = 'Changed Nov 21, 2026: 3% per signal (was 2%). Sized by amount now, not 1 share a day.';
 const COMMON_BB_NOTE = '1 share on each day price touches the lower Bollinger Band while below the 200-day MA.';
-/** 2026-11-22: BB-dip은 살 때마다 그 순간 현금 잔고의 3% */
-const BB_CASH_NOTE = 'Each buy is 3% of your cash balance at that moment, so buys get smaller as cash goes down.';
+/** 2026-11-22: BB-dip은 살 때마다 그 순간 현금 잔고의 3% (rev 4 시절 메모) */
+const BB_CASH_NOTE_3 = 'Each buy is 3% of your cash balance at that moment, so buys get smaller as cash goes down.';
+/** 2026-12-01: BB-dip 3% → 5% (백테스트 결과, 종료 시점에도 현금 50~80%가 남음) */
+const BB_CASH_NOTE = 'Each buy is 5% of your cash balance at that moment, so buys get smaller as cash goes down.';
+const BB_CHANGE_5 = 'Changed Dec 1, 2026: 5% per signal (was 3%).';
+/** 2026-12-01: 20일선 매수는 일봉 이평선 정배열일 때만, 선택 사항 */
+const MA20_NOTE = 'Optional. Only while the daily MAs are in order (normal alignment).';
 const OLD_BB_NAME = 'Lower BB after RSI<30';
 const BB_NAME = 'BB-dip';
 
@@ -21,8 +30,9 @@ const ETF_SEMI_NOTE = 'Semis: only after the semiconductor index has broken belo
  * 2 = 볼밴 하단 3% + 하루 1주 규칙 없앰
  * 3 = 나스닥·반도체 규칙을 ETF 하나로 합침 (반도체는 200주선만 남김)
  * 4 = 볼밴 규칙 이름 BB-dip, '씨드' 대신 '현금'
+ * 5 = BB-dip 3% → 5%, BB-dip '5일선 최하단' 조건 삭제, 20일선 터치는 정배열일 때만·선택 사항
  */
-export const RULES_REV = 4;
+export const RULES_REV = 5;
 const OLD_STOCK_NOTE = 'Swing trades: enter 20% of your cash as the seed. No leveraged ETFs until the 200-day MA breaks.';
 const STOCK_NOTE = 'Swing trades: use 20% of your cash. No leveraged ETFs until the 200-day MA breaks.';
 const OLD_200W_NOTE = 'Essentially all-in. Afterwards, keep going with the ETF lower-BB rule.';
@@ -46,17 +56,17 @@ function maRules(group: RuleGroup, prefix: string, note = ''): Rule[] {
       percent,
       days,
       sharesPerDay: 0,
-      note,
+      note: i === 0 ? [note, MA20_NOTE].filter(Boolean).join('\n') : note,
     })),
     {
       id: `${prefix}-bb`,
       name: BB_NAME,
       group,
       type: 'signal',
-      percent: 3,
+      percent: 5,
       days: 0,
       sharesPerDay: 0,
-      note: [note, BB_NOTE, BB_CASH_NOTE, BB_CHANGE].filter(Boolean).join('\n'),
+      note: [note, BB_NOTE, BB_CASH_NOTE, BB_CHANGE_5].filter(Boolean).join('\n'),
     },
   ];
 }
@@ -186,7 +196,7 @@ export function migrateRules(s: AppState, rev: number): AppState {
       let next = r;
       if (r.type === 'signal' && r.name === OLD_BB_NAME) {
         addLog('rule-edit', `[${ruleGroupLabel(r.group)}] ${BB_NAME}`, `name ${OLD_BB_NAME} → ${BB_NAME}, note edited`, REV4_REASON);
-        next = { ...r, name: BB_NAME, note: [r.note.trim(), BB_CASH_NOTE].filter(Boolean).join('\n') };
+        next = { ...r, name: BB_NAME, note: [r.note.trim(), BB_CASH_NOTE_3].filter(Boolean).join('\n') };
       }
       // 메모 속 '씨드' 표현을 '현금'으로
       const note = next.note.replace(OLD_STOCK_NOTE, STOCK_NOTE).replace(OLD_200W_NOTE, NOTE_200W);
@@ -195,8 +205,50 @@ export function migrateRules(s: AppState, rev: number): AppState {
     plans = plans.map((p) => (p.ruleType === 'signal' && p.ruleName === OLD_BB_NAME ? { ...p, ruleName: BB_NAME } : p));
   }
 
+  if (rev < 5) {
+    rules = rules.map((r) => {
+      const label = `[${ruleGroupLabel(r.group)}] ${r.name}`;
+      if (r.type === 'signal' && r.name === BB_NAME) {
+        // 기본값(3%)과 같은 BB-dip만 5%로. 직접 바꾼 비중은 그대로 둔다
+        const toFive = r.percent === 3;
+        // 메모에 예전 기본 조건 문장이 그대로 있으면 '5일선 최하단'을 뺀 문장으로
+        const oldCond = r.note.includes(OLD_BB_NOTE);
+        if (toFive || oldCond) {
+          let note = r.note.replace(OLD_BB_NOTE, BB_NOTE);
+          const detail: string[] = [];
+          if (toFive) {
+            note = [...note.replace(BB_CASH_NOTE_3, BB_CASH_NOTE).split('\n').filter((l) => l.trim() !== BB_CHANGE), BB_CHANGE_5]
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .join('\n');
+            detail.push('3% per signal → 5% per signal');
+          }
+          if (oldCond) detail.push('condition: removed "5-day MA at its lowest"');
+          addLog('rule-edit', label, `${detail.join(', ')}, note edited`, [toFive && REV5_BB_REASON, oldCond && REV5_COND_REASON].filter(Boolean).join(' '));
+          return { ...r, percent: toFive ? 5 : r.percent, note };
+        }
+        return r;
+      }
+      // 기본 20일선 규칙(5% 하루)에 '정배열일 때만, 선택' 메모를 붙인다
+      if (r.type === 'split' && r.name === '20-day MA touch' && r.percent === 5 && r.days === 1 && !r.note.includes(MA20_NOTE)) {
+        addLog('rule-edit', label, 'note edited: optional, only while the daily MAs are in order', REV5_MA20_REASON);
+        return { ...r, note: [r.note.trim(), MA20_NOTE].filter(Boolean).join('\n') };
+      }
+      return r;
+    });
+  }
+
   return { ...s, rules, plans, logs: [...logs.reverse(), ...s.logs], settings: { ...s.settings, rulesRev: RULES_REV } };
 }
+
+const REV5_BB_REASON =
+  'Rule change (Dec 1, 2026): BB-dip is now 5% per signal (was 3%). Backtest: even at 5%, 50-80% of cash was still left when each downturn ended.';
+
+const REV5_COND_REASON =
+  'Rule change (Dec 1, 2026): BB-dip no longer needs the 5-day MA to be the lowest; the lower-band touch replaces it.';
+
+const REV5_MA20_REASON =
+  'Rule note (Dec 1, 2026): the 20-day MA buy is optional and only applies while the daily MAs are in order.';
 
 const REV4_REASON =
   'Rule change (Nov 22, 2026): renamed to BB-dip. Each buy is now 3% of the cash balance at that moment, not a fixed amount.';
@@ -225,8 +277,8 @@ const RULE_NAME_KO_EN: Record<string, string> = {
 
 const NOTE_KO_EN: Record<string, string> = {
   [KO_SEMI_PRE]: SEMI_PRE,
-  [KO_BB_NOTE]: BB_NOTE,
-  [`${KO_SEMI_PRE}\n${KO_BB_NOTE}`]: `${SEMI_PRE}\n${BB_NOTE}`,
+  [KO_BB_NOTE]: OLD_BB_NOTE,
+  [`${KO_SEMI_PRE}\n${KO_BB_NOTE}`]: `${SEMI_PRE}\n${OLD_BB_NOTE}`,
   [KO_STOCK_NOTE]: STOCK_NOTE,
   '사실상 전 재산. 이후 볼밴 규칙(RSI<30 이후 볼밴 하단)을 이어서 실시.': DEFAULT_RULES.find((r) => r.id === 'semi-200w')!.note,
   '200일 이평선 밑에서 볼린저 밴드 하단 터치한 날 1주.': COMMON_BB_NOTE,
