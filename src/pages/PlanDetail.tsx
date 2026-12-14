@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { budgetFor, changeAmount, changeQty, deletePlan, setRemainderDone, stopPlan } from '../actions';
 import { boughtQty, progress, spentOf } from '../calc';
 import { IconCheck } from '../icons';
-import { shares } from '../labels';
+import { shares, spreadText } from '../labels';
 import { useNav } from '../nav';
 import { useAppState } from '../store';
 import { Bar, Empty, Field, NumInput, Page, ReasonSheet } from '../ui';
@@ -131,8 +131,8 @@ export function PlanDetailPage({ id }: { id: string }) {
             )
           ) : (
             <>
-              <dt>{isSplit ? 'Per day' : 'Per buy'}</dt>
-              <dd>{shares(plan.dailyQty)}</dd>
+              <dt>{isSplit ? 'Tranches' : 'Per buy'}</dt>
+              <dd>{isSplit ? spreadText(plan.entries.map((e) => e.plannedQty)) : shares(plan.dailyQty)}</dd>
             </>
           )}
           <dt>Started</dt>

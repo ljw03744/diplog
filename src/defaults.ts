@@ -31,8 +31,9 @@ const ETF_SEMI_NOTE = 'Semis: only after the semiconductor index has broken belo
  * 3 = 나스닥·반도체 규칙을 ETF 하나로 합침 (반도체는 200주선만 남김)
  * 4 = 볼밴 규칙 이름 BB-dip, '씨드' 대신 '현금'
  * 5 = BB-dip 3% → 5%, BB-dip '5일선 최하단' 조건 삭제, 20일선 터치는 정배열일 때만·선택 사항
+ * 6 = 진행 중인 BB-dip 일정(규칙 사본이 3%)도 5%로
  */
-export const RULES_REV = 5;
+export const RULES_REV = 6;
 const OLD_STOCK_NOTE = 'Swing trades: enter 20% of your cash as the seed. No leveraged ETFs until the 200-day MA breaks.';
 const STOCK_NOTE = 'Swing trades: use 20% of your cash. No leveraged ETFs until the 200-day MA breaks.';
 const OLD_200W_NOTE = 'Essentially all-in. Afterwards, keep going with the ETF lower-BB rule.';
@@ -144,8 +145,8 @@ export function migrateRules(s: AppState, rev: number): AppState {
   if (rev >= RULES_REV) return s;
   const logs: LogItem[] = [];
   const at = nowIso();
-  const addLog = (kind: 'rule-edit' | 'rule-delete', label: string, detail: string, reason: string) =>
-    logs.push({ id: uid(), at, kind, planId: null, label, detail, reason });
+  const addLog = (kind: 'rule-edit' | 'rule-delete', label: string, detail: string, reason: string, planId: string | null = null) =>
+    logs.push({ id: uid(), at, kind, planId, label, detail, reason });
   // 예전 데이터에는 '나스닥' 같은 그룹 값이 남아 있을 수 있다
   const groupOf = (r: Rule) => r.group as string;
   let rules = s.rules;
@@ -238,8 +239,22 @@ export function migrateRules(s: AppState, rev: number): AppState {
     });
   }
 
+  if (rev < 6) {
+    // 일정은 만든 시점의 규칙 사본이라 rev 5에서 규칙만 5%가 되고, 진행 중인 BB-dip 일정은 3%로 계속 산다.
+    // 신호마다 일정은 끝나는 날이 없으므로, 진행 중이고 3%인 것만 5%로 맞춘다
+    plans = plans.map((p) => {
+      if (p.status !== 'active' || p.ruleType !== 'signal' || p.ruleName !== BB_NAME || p.percent !== 3) return p;
+      const t = s.tickers.find((x) => x.id === p.tickerId);
+      addLog('rule-edit', `${t?.symbol ?? 'Deleted ticker'} · ${p.ruleName}`, '3% per signal → 5% per signal (plan in progress)', REV6_PLAN_REASON, p.id);
+      return { ...p, percent: 5 };
+    });
+  }
+
   return { ...s, rules, plans, logs: [...logs.reverse(), ...s.logs], settings: { ...s.settings, rulesRev: RULES_REV } };
 }
+
+const REV6_PLAN_REASON =
+  'Rule change (Dec 1, 2026): BB-dip is now 5% per signal. Plans keep a copy of the rule from when they started, so this in-progress plan was moved from 3% to 5% as well.';
 
 const REV5_BB_REASON =
   'Rule change (Dec 1, 2026): BB-dip is now 5% per signal (was 3%). Backtest: even at 5%, 50-80% of cash was still left when each downturn ended.';

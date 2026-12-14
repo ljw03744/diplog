@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { createPlan, MIN_REASON, planLabel } from '../actions';
-import { accountCurrency, calcBudget, calcPlan, ruleApplies } from '../calc';
-import { accountLabel, groupLabel, shares } from '../labels';
+import { accountCurrency, calcBudget, calcPlan, ruleApplies, splitIsUneven, spreadShares } from '../calc';
+import { accountLabel, groupLabel, shares, spreadText } from '../labels';
 import { useNav } from '../nav';
 import { useAppState } from '../store';
 import type { AppState, Currency, Rule, RuleGroup, Ticker } from '../types';
@@ -49,6 +49,9 @@ export function NewPlanPage({ tickerId }: { tickerId?: string }) {
   const [fx, setFx] = useState(s.fx.usdKrw ? String(s.fx.usdKrw) : '');
   const [checks, setChecks] = useState<boolean[]>([]);
   const [concurrent, setConcurrent] = useState('');
+  // 기간 분할에서 회차마다 몇 주가 소수점으로 나올 때: 금액 기준으로 둘지, 총 수량을 미리 정할지
+  const [sizing, setSizing] = useState<'amount' | 'total'>('amount');
+  const [total, setTotal] = useState('');
 
   const ticker = s.tickers.find((t) => t.id === tid);
   const rules = ticker
@@ -93,13 +96,28 @@ export function NewPlanPage({ tickerId }: { tickerId?: string }) {
 
   const allChecked = s.commonChecks.every((_, i) => checks[i]);
   const concurrentOk = active.length === 0 || concurrent.trim().length >= MIN_REASON;
-  const canStart = !!ticker && !!rule && !!result && !result.problem && allChecked && concurrentOk;
   const p = parseNum(price);
   const estQty = result?.kind === 'amount' && p > 0 ? Math.floor(result.perRound / p + 1e-9) : null;
+  // 이 금액으로 살 수 있는 총 수량. 회차 수로 나누어 떨어지지 않으면 총 수량을 미리 정할 수 있다
+  const estTotal = rule?.type === 'split' && result?.kind === 'amount' && !result.problem && p > 0 ? Math.floor(result.amount / p + 1e-9) : null;
+  const uneven = estTotal !== null && result?.kind === 'amount' && splitIsUneven(estTotal, result.rounds);
+  const maxTotal = uneven && result?.kind === 'amount' ? Math.max(1, Math.ceil(result.amount / p - 1e-9)) : 0;
+  const useTotal = uneven && sizing === 'total';
+  const totalN = parseNum(total);
+  const totalOk = !useTotal || (Number.isInteger(totalN) && totalN >= 1 && totalN <= maxTotal);
+  const spread = useTotal && totalOk ? spreadShares(totalN, rule?.days ?? 1) : [];
+  const canStart = !!ticker && !!rule && !!result && !result.problem && allChecked && concurrentOk && totalOk;
+
+  function pickSizing(v: 'amount' | 'total') {
+    setSizing(v);
+    if (v === 'total' && !total && estTotal !== null) setTotal(String(Math.max(1, estTotal)));
+  }
 
   function pickTicker(id: string) {
     setTid(id);
     setRid(undefined);
+    setSizing('amount');
+    setTotal('');
     const v = initialCash(
       s,
       s.tickers.find((x) => x.id === id),
@@ -118,6 +136,7 @@ export function NewPlanPage({ tickerId }: { tickerId?: string }) {
       fxRate: parseNum(fx),
       price: p > 0 ? p : 0,
       concurrentReason: active.length > 0 ? concurrent : null,
+      totalShares: useTotal ? totalN : null,
     });
     nav.reset();
   }
@@ -152,7 +171,15 @@ export function NewPlanPage({ tickerId }: { tickerId?: string }) {
           </h2>
           <div className="rule-list">
             {rules.map((r) => (
-              <button key={r.id} className={'rule-opt' + (r.id === rid ? ' on' : '')} onClick={() => setRid(r.id)}>
+              <button
+                key={r.id}
+                className={'rule-opt' + (r.id === rid ? ' on' : '')}
+                onClick={() => {
+                  setRid(r.id);
+                  setSizing('amount');
+                  setTotal('');
+                }}
+              >
                 <span className="rule-name">{r.name}</span>
                 <span className="muted small">{ruleText(r)}</span>
               </button>
@@ -249,6 +276,50 @@ export function NewPlanPage({ tickerId }: { tickerId?: string }) {
                 As your cash goes down, each buy gets a little smaller (e.g. ₩1,000,000 → ₩30,000, then ₩970,000 → ₩29,000). No end date: it stays on
                 Today until you end it.
               </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {ticker && rule && result?.kind === 'amount' && uneven && estTotal !== null && (
+        <section className="step">
+          <h2>Shares don't split evenly</h2>
+          <p className="muted small">
+            At {fmtMoney(p, ticker.currency)}, {rule.percent}% buys {shares(estTotal)} in total. Over {result.rounds} days that's{' '}
+            {+(estTotal / result.rounds).toFixed(2)} a day, which isn't a whole number of shares.
+          </p>
+          <Segmented
+            value={sizing}
+            onChange={pickSizing}
+            options={[
+              { value: 'amount', label: 'By amount each day' },
+              { value: 'total', label: 'Set total shares' },
+            ]}
+          />
+          {sizing === 'amount' ? (
+            <p className="muted small">
+              {estTotal < result.rounds
+                ? `Each day's amount buys less than 1 share, so some days will be 0 shares and the rest piles up on later days.`
+                : 'Each day the shares are worked out from that day\'s price, so the count goes up and down by a share.'}
+            </p>
+          ) : (
+            <>
+              <Field
+                label="Total shares"
+                hint={
+                  totalOk && spread.length > 0
+                    ? `${spreadText(spread)} · about ${fmtMoney(totalN * p, ticker.currency)} at this price`
+                    : `1 to ${maxTotal}`
+                }
+              >
+                <NumInput value={total} onChange={setTotal} suffix="shares" decimal={false} />
+              </Field>
+              {totalOk && totalN * p > result.amount + 1e-9 && (
+                <p className="warn-text small">
+                  That's {fmtMoney(totalN * p - result.amount, ticker.currency)} more than {rule.percent}% ({fmtMoney(result.amount, ticker.currency)}).
+                </p>
+              )}
+              <p className="muted small">Each tranche buys the set number of shares at that day's price, not a set amount.</p>
             </>
           )}
         </section>

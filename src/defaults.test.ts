@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RULES, initialState, migrateRules, RULES_REV } from './defaults';
-import type { AppState, Rule } from './types';
+import type { AppState, Plan, Rule } from './types';
 
 // 예전 데이터에는 지금 타입에 없는 '나스닥' 그룹 값이 들어 있다
 type OldGroup = Rule['group'] | '나스닥';
@@ -128,7 +128,7 @@ describe('rev 5 (Dec 1, 2026)', () => {
     expect(bbRule.note).not.toMatch(/3% of your cash balance|was 2%/);
     expect(s.rules.find((r) => r.id === 'etf-1')?.note).toMatch(/Semis: only after[\s\S]*Optional/);
     expect(s.logs).toHaveLength(2);
-    expect(s.settings.rulesRev).toBe(5);
+    expect(s.settings.rulesRev).toBe(RULES_REV);
   });
 
   it('drops the old "5-day MA at its lowest" condition from the BB-dip note, even when the % was changed', () => {
@@ -148,5 +148,52 @@ describe('rev 5 (Dec 1, 2026)', () => {
     expect(s.rules.find((r) => r.id === 'etf-bb')?.percent).toBe(4);
     expect(s.rules.find((r) => r.id === 'stock-1')?.note).toBe('');
     expect(s.logs).toHaveLength(1); // ETF 20일선 메모만
+  });
+});
+
+describe('rev 6: in-progress BB-dip plans', () => {
+  const plan = (id: string, over: Partial<Plan> = {}): Plan => ({
+    id,
+    tickerId: 't1',
+    ruleId: 'etf-bb',
+    ruleName: 'BB-dip',
+    ruleType: 'signal',
+    sizing: 'amount',
+    percent: 3,
+    days: 0,
+    seed: 1000,
+    seedCurrency: 'USD',
+    fxRate: 1,
+    price: 0,
+    amount: 30,
+    totalQty: 0,
+    dailyQty: 0,
+    remainder: 0,
+    remainderDone: false,
+    entries: [],
+    status: 'active',
+    createdAt: '2026-11-25T00:00:00.000Z',
+    endedAt: null,
+    ...over,
+  });
+
+  it('moves an active 3% BB-dip plan to 5% and logs it on the plan; leaves ended, changed or other plans', () => {
+    const s0: AppState = {
+      ...initialState(),
+      logs: [],
+      plans: [
+        plan('live'),
+        plan('ended', { status: 'stopped', endedAt: '2026-11-30T00:00:00.000Z' }),
+        plan('mine', { percent: 4 }),
+        plan('split', { ruleName: '50-day MA touch', ruleType: 'split', percent: 3, days: 5 }),
+      ],
+      settings: { ...initialState().settings, rulesRev: 5 },
+    };
+    const s = migrateRules(s0, 5);
+    const pct = (id: string) => s.plans.find((p) => p.id === id)?.percent;
+    expect([pct('live'), pct('ended'), pct('mine'), pct('split')]).toEqual([5, 3, 4, 3]);
+    expect(s.logs).toHaveLength(1);
+    expect(s.logs[0].planId).toBe('live');
+    expect(s.settings.rulesRev).toBe(RULES_REV);
   });
 });

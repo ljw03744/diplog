@@ -3,6 +3,8 @@ import {
   calcBudget,
   calcBuy,
   calcPlan,
+  splitIsUneven,
+  spreadShares,
   compliance,
   costInAccount,
   isClosed,
@@ -281,5 +283,28 @@ describe('compliance', () => {
 
   it('is null with nothing bought', () => {
     expect(compliance([], 0).rate).toBeNull();
+  });
+});
+
+describe('spreadShares (total shares set up front)', () => {
+  it('buys 1 a day over fewer tranches when there are fewer shares than days', () => {
+    expect(spreadShares(3, 5)).toEqual([1, 1, 1]);
+    expect(spreadShares(1, 5)).toEqual([1]);
+  });
+  it('puts the extra shares on the first tranches', () => {
+    expect(spreadShares(7, 5)).toEqual([2, 2, 1, 1, 1]);
+    expect(spreadShares(10, 5)).toEqual([2, 2, 2, 2, 2]);
+  });
+  it('returns no tranches for 0 shares', () => {
+    expect(spreadShares(0, 5)).toEqual([]);
+  });
+});
+
+describe('splitIsUneven', () => {
+  it('is true when shares per day would be a fraction', () => {
+    expect(splitIsUneven(3, 5)).toBe(true);
+    expect(splitIsUneven(7, 5)).toBe(true);
+    expect(splitIsUneven(10, 5)).toBe(false);
+    expect(splitIsUneven(3, 1)).toBe(false);
   });
 });

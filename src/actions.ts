@@ -1,4 +1,4 @@
-import { calcBudget, calcBuy, calcPlan, costInAccount, makeEntries, marketOf, roundBudget, type BuyResult } from './calc';
+import { calcBudget, calcBuy, calcPlan, costInAccount, makeEntries, marketOf, roundBudget, spreadShares, type BuyResult } from './calc';
 import { ruleGroupLabel } from './labels';
 import { setState, getState } from './store';
 import type { Account, AppState, Currency, LogItem, LogKind, Market, Plan, Rule, RuleGroup, Saving, Ticker } from './types';
@@ -29,6 +29,11 @@ export interface NewPlanInput {
   price: number;
   /** 진행 중인 일정이 있을 때 이유 */
   concurrentReason: string | null;
+  /**
+   * 기간 분할에서 총 수량을 미리 정한 경우 (회차마다 몇 주가 소수점으로 나올 때).
+   * 정하면 수량 기준 일정이 되어 회차마다 정해진 수량을 산다. 없으면 금액 기준
+   */
+  totalShares?: number | null;
 }
 
 export function createPlan(i: NewPlanInput): string {
@@ -63,6 +68,27 @@ export function createPlan(i: NewPlanInput): string {
       sharesPerDay: i.rule.sharesPerDay,
     });
     plan = { ...base, sizing: 'shares', amount: c.amount, totalQty: c.totalQty, dailyQty: c.dailyQty, remainder: 0, entries: [] };
+  } else if (i.rule.type === 'split' && i.totalShares && i.totalShares > 0) {
+    // 총 수량을 미리 정함: 회차마다 정해진 수량 (3주 / 5일 → 하루 1주 × 3회차)
+    const b = calcBudget({
+      type: 'split',
+      seed: i.seed,
+      seedCurrency: i.seedCurrency,
+      tickerCurrency: i.ticker.currency,
+      fxRate: i.fxRate,
+      percent: i.rule.percent,
+      days: i.rule.days,
+    });
+    const qtys = spreadShares(i.totalShares, i.rule.days);
+    plan = {
+      ...base,
+      sizing: 'shares',
+      amount: b.amount,
+      totalQty: qtys.reduce((a, q) => a + q, 0),
+      dailyQty: qtys[0],
+      remainder: 0,
+      entries: qtys.map((q, k) => ({ n: k + 1, plannedQty: q, date: null, actualQty: null })),
+    };
   } else {
     // 금액 기준: 수량은 회차마다 그날 가격으로 정한다
     const b = calcBudget({

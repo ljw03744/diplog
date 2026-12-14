@@ -230,6 +230,24 @@ export function calcPlan(i: CalcInput): CalcResult {
   return { amount, totalQty, dailyQty, remainder, problem };
 }
 
+/**
+ * 미리 정한 총 수량을 회차에 나눈다. 하루 1주도 안 되면 회차를 줄여 하루 1주씩 (3주 / 5일 → 1·1·1),
+ * 나누어 떨어지지 않으면 앞 회차부터 1주씩 더 (7주 / 5일 → 2·2·1·1·1).
+ */
+export function spreadShares(total: number, days: number): number[] {
+  const n = Math.max(0, Math.floor(total));
+  if (n === 0) return [];
+  const rounds = Math.min(Math.max(1, Math.floor(days)), n);
+  const base = Math.floor(n / rounds);
+  const extra = n - base * rounds;
+  return Array.from({ length: rounds }, (_, k) => base + (k < extra ? 1 : 0));
+}
+
+/** 금액 기준으로는 회차마다 몇 주인지가 소수점이 되는지 (예: 3주 / 5일 = 0.6주) */
+export function splitIsUneven(totalQty: number, rounds: number): boolean {
+  return rounds > 1 && totalQty % rounds !== 0;
+}
+
 export function makeEntries(type: RuleType, days: number, dailyQty: number): Entry[] {
   if (type !== 'split') return [];
   return Array.from({ length: Math.max(1, days) }, (_, k) => ({

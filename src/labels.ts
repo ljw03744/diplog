@@ -45,3 +45,10 @@ export function accountLabel(a: string): string {
 export function shares(n: number): string {
   return `${n} ${n === 1 ? 'share' : 'shares'}`;
 }
+
+/** [1,1,1] → "1 share a day × 3 days", [2,2,1,1,1] → "2·2·1·1·1 shares over 5 days" */
+export function spreadText(q: number[]): string {
+  if (q.length === 0) return '';
+  if (q.every((x) => x === q[0])) return `${shares(q[0])} a day × ${q.length} ${q.length === 1 ? 'day' : 'days'}`;
+  return `${q.join('·')} shares over ${q.length} days`;
+}
