@@ -27,6 +27,9 @@ function oldState(): AppState {
   };
 }
 
+/** rev 7(2026-12-15) 변경 기록을 뺀 것: 예전 개정 테스트가 자기 기록만 세도록 */
+const pre7 = (s: AppState) => s.logs.filter((l) => !l.reason.includes('Dec 15, 2026'));
+
 describe('default rules', () => {
   it('are ETF + semis-only 200-week + individual stocks, with a 5% lower-BB rule and no 1-share rule', () => {
     expect([...new Set(DEFAULT_RULES.map((r) => r.group))]).toEqual(['ETF', '반도체', '개별']);
@@ -74,7 +77,7 @@ describe('migrateRules', () => {
   it('from rev 2: merges groups and renames to BB-dip, keeps the %', () => {
     const s = migrateRules({ ...oldState(), logs: [] }, 2);
     expect(s.rules.find((r) => r.id === 'ndx-bb')?.percent).toBe(2);
-    expect(s.logs.map((l) => l.label).sort()).toEqual(['Rule groups', '[ETF] BB-dip']);
+    expect(pre7(s).map((l) => l.label).sort()).toEqual(['Rule groups', '[ETF] BB-dip']);
   });
 
   it('runs only once', () => {
@@ -127,7 +130,7 @@ describe('rev 5 (Dec 1, 2026)', () => {
     expect(bbRule.note).toMatch(/was 3%/);
     expect(bbRule.note).not.toMatch(/3% of your cash balance|was 2%/);
     expect(s.rules.find((r) => r.id === 'etf-1')?.note).toMatch(/Semis: only after[\s\S]*Optional/);
-    expect(s.logs).toHaveLength(2);
+    expect(pre7(s)).toHaveLength(2);
     expect(s.settings.rulesRev).toBe(RULES_REV);
   });
 
@@ -147,7 +150,7 @@ describe('rev 5 (Dec 1, 2026)', () => {
     const s = migrateRules(rev4State(4), 4);
     expect(s.rules.find((r) => r.id === 'etf-bb')?.percent).toBe(4);
     expect(s.rules.find((r) => r.id === 'stock-1')?.note).toBe('');
-    expect(s.logs).toHaveLength(1); // ETF 20일선 메모만
+    expect(pre7(s)).toHaveLength(1); // ETF 20일선 메모만
   });
 });
 
@@ -195,5 +198,104 @@ describe('rev 6: in-progress BB-dip plans', () => {
     expect(s.logs).toHaveLength(1);
     expect(s.logs[0].planId).toBe('live');
     expect(s.settings.rulesRev).toBe(RULES_REV);
+  });
+});
+
+describe('rev 7: NVDA plan cleanup', () => {
+  const nvdaPlan = (id: string, createdAt: string): Plan => ({
+    id,
+    tickerId: 'nvda',
+    ruleId: 'stock-2',
+    ruleName: '50-day MA touch',
+    ruleType: 'split',
+    sizing: 'amount',
+    percent: 15,
+    days: 5,
+    seed: 2000,
+    seedCurrency: 'USD',
+    fxRate: 1,
+    price: 0,
+    amount: 300,
+    totalQty: 0,
+    dailyQty: 0,
+    remainder: 0,
+    remainderDone: false,
+    entries: [],
+    status: 'active',
+    createdAt,
+    endedAt: null,
+  });
+  const base = (plans: Plan[]): AppState => {
+    const s = initialState();
+    return {
+      ...s,
+      logs: [],
+      cash: { ISA: null, 직투: 1000, updatedAt: null },
+      tickers: [...s.tickers, { id: 'nvda', symbol: 'NVDA', name: 'NVIDIA', currency: 'USD', account: '직투', group: '개별' }],
+      plans,
+      settings: { ...s.settings, rulesRev: 6 },
+    };
+  };
+
+  it("deletes last week's NVDA split plan and records 3 shares at $130 on its trade day, cash untouched", () => {
+    const s = migrateRules(base([nvdaPlan('nv', '2026-12-09T02:00:00.000Z')]), 6);
+    expect(s.plans).toHaveLength(0);
+    const buy = s.logs.find((l) => l.kind === 'off-rule');
+    expect(buy?.buy).toMatchObject({ tickerId: 'nvda', qty: 3, price: 130 });
+    expect(buy?.buy?.date).toMatch(/^2026-12-0[89]$/);
+    expect(s.logs.some((l) => l.kind === 'delete' && l.planId === 'nv')).toBe(true);
+    expect(s.cash.직투).toBe(1000);
+  });
+
+  it('changes nothing when there is no single match', () => {
+    const two = migrateRules(base([nvdaPlan('a', '2026-12-08T02:00:00.000Z'), nvdaPlan('b', '2026-12-10T02:00:00.000Z')]), 6);
+    expect(two.plans).toHaveLength(2);
+    expect(two.logs).toHaveLength(0);
+    const old = migrateRules(base([nvdaPlan('c', '2026-11-20T02:00:00.000Z')]), 6);
+    expect(old.plans).toHaveLength(1);
+  });
+});
+
+describe('rev 7: week MA rules', () => {
+  const pick = (rules: Rule[], group: string) => rules.filter((r) => r.group === group).map((r) => `${r.name} ${r.percent}/${r.days}`);
+
+  it('defaults: ETF and stocks get 100/200-week rules over 5 days, semis 200-week is 70% over 5 days, stocks have no BB-dip', () => {
+    expect(pick(DEFAULT_RULES, 'ETF')).toEqual([
+      '20-day MA touch 5/1',
+      '50-day MA touch 15/5',
+      '100-day MA touch 20/5',
+      '200-day MA touch 25/5',
+      '100-week MA touch 40/5',
+      '200-week MA touch 50/5',
+      'BB-dip 5/0',
+    ]);
+    expect(pick(DEFAULT_RULES, '반도체')).toEqual(['200-week MA touch 70/5']);
+    expect(pick(DEFAULT_RULES, '개별')).toEqual([
+      '20-day MA touch 5/1',
+      '50-day MA touch 15/5',
+      '100-day MA touch 20/5',
+      '200-day MA touch 25/5',
+      '100-week MA touch 20/5',
+      '200-week MA touch 30/5',
+    ]);
+  });
+
+  it('migrates rev 6 data: adds week rules after the split rules, stretches semis 200-week, removes the stock RSI rule', () => {
+    const s0 = initialState();
+    const rules: Rule[] = [
+      ...DEFAULT_RULES.filter((r) => !r.name.includes('-week')),
+      { ...DEFAULT_RULES.find((r) => r.id === 'semi-200w')!, days: 1, note: 'Precondition\nEssentially all-in. Afterwards, keep going with the ETF BB-dip rule.' },
+      rule('stock-bb', '개별', { name: 'BB-dip', type: 'signal', percent: 5, days: 0, note: 'after RSI has dropped under 30' }),
+    ];
+    const s = migrateRules({ ...s0, logs: [], rules, settings: { ...s0.settings, rulesRev: 6 } }, 6);
+    expect(pick(s.rules, 'ETF').slice(4)).toEqual(['100-week MA touch 40/5', '200-week MA touch 50/5', 'BB-dip 5/0']);
+    expect(pick(s.rules, '개별')).toEqual(pick(DEFAULT_RULES, '개별'));
+    const semi = s.rules.find((r) => r.id === 'semi-200w')!;
+    expect([semi.percent, semi.days]).toEqual([70, 5]);
+    expect(semi.note).toMatch(/spread over 5 days/);
+    expect(s.logs.filter((l) => l.kind === 'rule-delete')).toHaveLength(1);
+    expect(new Set(s.rules.map((r) => r.id)).size).toBe(s.rules.length);
+    // 다시 돌려도 더하지 않는다
+    expect(migrateRules({ ...s, logs: [] }, 6).rules).toHaveLength(s.rules.length);
   });
 });

@@ -70,6 +70,9 @@ export function BuySheet({ plan, today, onClose }: { plan: Plan; today: string; 
                 Buy <b>{shares(pv.qty)}</b>
               </div>
               <div className="result-sub">{fmtMoney(pv.cost, cur)}</div>
+              <div className="result-sub muted">
+                {fmtMoney(p, cur)} × {pv.qty}
+              </div>
             </>
           )}
           {pv.cash !== null && pv.toCash !== null && acc && (

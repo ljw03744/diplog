@@ -261,6 +261,11 @@ function TodayRow({ plan, s, today }: { plan: Plan; s: AppState; today: string }
             <div className="trow-qty">
               <span className="qty">{shares(doneEntry.actualQty ?? 0)}</span>
               {doneEntry.cost != null && <span className="muted small">{fmtMoney(doneEntry.cost, cur)}</span>}
+              {doneEntry.price != null && doneEntry.actualQty ? (
+                <span className="muted small">
+                  {fmtMoney(doneEntry.price, cur)} × {doneEntry.actualQty}
+                </span>
+              ) : null}
               {doneEntry.actualQty !== doneEntry.plannedQty ? (
                 <span className="warn-text small">plan {doneEntry.plannedQty}</span>
               ) : (

@@ -1,6 +1,6 @@
 import { ruleGroupLabel, shares } from './labels';
 import type { AppState, LogItem, Rule, RuleGroup, Ticker } from './types';
-import { nowIso, uid } from './util';
+import { fmtMoney, nowIso, tradeDay, uid } from './util';
 
 const SEMI_PRE = 'Precondition: only when the semiconductor index has broken below its 20-week MA.';
 /** 2026-12-01 전까지의 조건 (5일선 최하단 포함) */
@@ -32,16 +32,49 @@ const ETF_SEMI_NOTE = 'Semis: only after the semiconductor index has broken belo
  * 4 = 볼밴 규칙 이름 BB-dip, '씨드' 대신 '현금'
  * 5 = BB-dip 3% → 5%, BB-dip '5일선 최하단' 조건 삭제, 20일선 터치는 정배열일 때만·선택 사항
  * 6 = 진행 중인 BB-dip 일정(규칙 사본이 3%)도 5%로
+ * 7 = 주봉 규칙 추가 (ETF 100주 40%·200주 50%, 개별 100주 20%·200주 30%, 모두 5일), 반도체 200주선 70% 1일 → 5일,
+ *     개별주 RSI<30(BB-dip) 규칙 삭제, 데이터 정리: 지난주 NVDA 기간 분할 일정 삭제 후 3주 @ $130 규칙 외 매수로 기록
  */
-export const RULES_REV = 6;
+export const RULES_REV = 7;
 const OLD_STOCK_NOTE = 'Swing trades: enter 20% of your cash as the seed. No leveraged ETFs until the 200-day MA breaks.';
 const STOCK_NOTE = 'Swing trades: use 20% of your cash. No leveraged ETFs until the 200-day MA breaks.';
 const OLD_200W_NOTE = 'Essentially all-in. Afterwards, keep going with the ETF lower-BB rule.';
-const NOTE_200W = 'Essentially all-in. Afterwards, keep going with the ETF BB-dip rule.';
+const OLD_NOTE_200W_REV4 = 'Essentially all-in. Afterwards, keep going with the ETF BB-dip rule.';
+/** 2026-12-15: 반도체 200주선 70%를 1일 → 5일에 나눠 */
+const NOTE_200W = 'Nearly all-in, spread over 5 days. Afterwards, keep going with the ETF BB-dip rule.';
+/** 2026-12-15: ETF 200주선은 나스닥 ETF용. 반도체 ETF는 '반도체만' 200주선(70%)이 먼저 */
+const ETF_200W_NOTE = 'For semis ETFs, use the semis-only 200-week rule (70%) instead.';
 
 export const DEFAULT_GROUP_ORDER: RuleGroup[] = ['ETF', '반도체', '개별', '공통'];
 
-function maRules(group: RuleGroup, prefix: string, note = ''): Rule[] {
+type WeekRow = { name: string; percent: number; days: number; note?: string };
+
+/** 2026-12-15 추가: 주봉 이평선 규칙 (ETF: 100주 40%·200주 50%, 개별: 100주 20%·200주 30%, 모두 5일) */
+const WEEK_RULES: Record<'ETF' | '개별', WeekRow[]> = {
+  ETF: [
+    { name: '100-week MA touch', percent: 40, days: 5 },
+    { name: '200-week MA touch', percent: 50, days: 5, note: ETF_200W_NOTE },
+  ],
+  개별: [
+    { name: '100-week MA touch', percent: 20, days: 5 },
+    { name: '200-week MA touch', percent: 30, days: 5 },
+  ],
+};
+
+function weekRules(group: 'ETF' | '개별', prefix: string, note: string): Rule[] {
+  return WEEK_RULES[group].map((w) => ({
+    id: `${prefix}-${w.name.startsWith('100') ? '100w' : '200w'}`,
+    name: w.name,
+    group,
+    type: 'split' as const,
+    percent: w.percent,
+    days: w.days,
+    sharesPerDay: 0,
+    note: [note, w.note].filter(Boolean).join('\n'),
+  }));
+}
+
+function maRules(group: RuleGroup, prefix: string, note = '', week: Rule[] = []): Rule[] {
   const rows: [string, number, number][] = [
     ['20-day MA touch', 5, 1],
     ['50-day MA touch', 15, 5],
@@ -59,6 +92,7 @@ function maRules(group: RuleGroup, prefix: string, note = ''): Rule[] {
       sharesPerDay: 0,
       note: i === 0 ? [note, MA20_NOTE].filter(Boolean).join('\n') : note,
     })),
+    ...week,
     {
       id: `${prefix}-bb`,
       name: BB_NAME,
@@ -73,18 +107,19 @@ function maRules(group: RuleGroup, prefix: string, note = ''): Rule[] {
 }
 
 export const DEFAULT_RULES: Rule[] = [
-  ...maRules('ETF', 'etf', ETF_SEMI_NOTE),
+  ...maRules('ETF', 'etf', ETF_SEMI_NOTE, weekRules('ETF', 'etf', ETF_SEMI_NOTE)),
   {
     id: 'semi-200w',
     name: '200-week MA touch',
     group: '반도체',
     type: 'split',
     percent: 70,
-    days: 1,
+    days: 5,
     sharesPerDay: 0,
     note: [SEMI_PRE, NOTE_200W].join('\n'),
   },
-  ...maRules('개별', 'stock', STOCK_NOTE).slice(0, 4),
+  // 개별주에는 BB-dip(RSI<30) 규칙을 두지 않는다
+  ...maRules('개별', 'stock', STOCK_NOTE, weekRules('개별', 'stock', STOCK_NOTE)).filter((r) => r.type === 'split'),
 ];
 
 export const DEFAULT_TICKERS: Ticker[] = [
@@ -200,7 +235,7 @@ export function migrateRules(s: AppState, rev: number): AppState {
         next = { ...r, name: BB_NAME, note: [r.note.trim(), BB_CASH_NOTE_3].filter(Boolean).join('\n') };
       }
       // 메모 속 '씨드' 표현을 '현금'으로
-      const note = next.note.replace(OLD_STOCK_NOTE, STOCK_NOTE).replace(OLD_200W_NOTE, NOTE_200W);
+      const note = next.note.replace(OLD_STOCK_NOTE, STOCK_NOTE).replace(OLD_200W_NOTE, OLD_NOTE_200W_REV4);
       return note === next.note ? next : { ...next, note };
     });
     plans = plans.map((p) => (p.ruleType === 'signal' && p.ruleName === OLD_BB_NAME ? { ...p, ruleName: BB_NAME } : p));
@@ -250,8 +285,68 @@ export function migrateRules(s: AppState, rev: number): AppState {
     });
   }
 
+  if (rev < 7) {
+    // 개별주 RSI<30 이후 볼밴 규칙은 잘못 만들어진 것: 삭제
+    rules = rules.filter((r) => {
+      const wrong = r.group === '개별' && r.type === 'signal' && (r.id === 'stock-bb' || /BB-dip|RSI/i.test(`${r.name}\n${r.note}`));
+      if (wrong) addLog('rule-delete', `[${ruleGroupLabel(r.group)}] ${r.name}`, `${r.percent}% per signal (individual stocks have no RSI<30 rule)`, REV7_RULE_REASON);
+      return !wrong;
+    });
+    // 반도체 200주선 70%: 1일 → 5일 (기본값 그대로인 것만)
+    rules = rules.map((r) => {
+      if (r.group !== '반도체' || r.type !== 'split' || r.name !== '200-week MA touch' || r.percent !== 70 || r.days !== 1) return r;
+      addLog('rule-edit', `[${ruleGroupLabel(r.group)}] ${r.name}`, '70% in 1 day → 70% over 5 days, note edited', REV7_RULE_REASON);
+      return { ...r, days: 5, note: r.note.replace(OLD_NOTE_200W_REV4, NOTE_200W) };
+    });
+    // 주봉 규칙 추가: 그룹의 마지막 기간 분할 규칙 뒤에, 같은 이름이 없을 때만
+    for (const [group, prefix, note] of [['ETF', 'etf', ETF_SEMI_NOTE], ['개별', 'stock', STOCK_NOTE]] as const) {
+      const add = weekRules(group, prefix, note).filter((w) => !rules.some((r) => r.group === group && r.name === w.name));
+      if (add.length === 0) continue;
+      const at = rules.reduce((k, r, i) => (r.group === group && r.type === 'split' ? i : k), -1);
+      const pos = at < 0 ? rules.length : at + 1;
+      rules = [...rules.slice(0, pos), ...add.map((w) => ({ ...w, id: rules.some((r) => r.id === w.id) ? uid() : w.id })), ...rules.slice(pos)];
+      for (const w of add) addLog('rule-edit', `[${ruleGroupLabel(group)}] ${w.name}`, `Added: ${w.percent}% over ${w.days} days`, REV7_RULE_REASON);
+    }
+
+    // 2026-12-15 데이터 정리: 지난주(12/7~12/13)에 만든 NVDA 기간 분할 일정은 하루 1주가 안 나와 첫날 3주를 $130에 삼.
+    // 그 일정이 딱 하나일 때만 지우고, 생성일 거래일에 3주 @ $130 규칙 외 매수로 남긴다. 현금은 건드리지 않는다
+    const isNvda = (t: Ticker) => /^NVDA$/i.test(t.symbol.trim()) || /엔비디아|nvidia/i.test(t.name);
+    const from = new Date(2026, 11, 7).getTime();
+    const to = new Date(2026, 11, 14).getTime();
+    const hits = plans.filter((p) => {
+      const t = s.tickers.find((x) => x.id === p.tickerId);
+      const at = new Date(p.createdAt).getTime();
+      return p.ruleType === 'split' && !!t && isNvda(t) && at >= from && at < to;
+    });
+    if (hits.length === 1) {
+      const p = hits[0];
+      const t = s.tickers.find((x) => x.id === p.tickerId)!;
+      const market = t.currency === 'KRW' ? 'KR' : 'US';
+      const date = tradeDay(market, new Date(p.createdAt), s.closedDays.filter((c) => c.market === market).map((c) => c.date));
+      const done = p.entries.filter((e) => e.actualQty !== null).length;
+      plans = plans.filter((x) => x.id !== p.id);
+      logs.push({ id: uid(), at, kind: 'delete', planId: p.id, label: `${t.symbol} · ${p.ruleName}`, detail: `Plan deleted (had ${done} buys)`, reason: REV7_REASON });
+      logs.push({
+        id: uid(),
+        at,
+        kind: 'off-rule',
+        planId: null,
+        label: t.symbol,
+        detail: `3 shares @ ${fmtMoney(130, t.currency)}`,
+        reason: REV7_REASON,
+        buy: { tickerId: t.id, qty: 3, price: 130, date },
+      });
+    }
+  }
+
   return { ...s, rules, plans, logs: [...logs.reverse(), ...s.logs], settings: { ...s.settings, rulesRev: RULES_REV } };
 }
+
+const REV7_RULE_REASON =
+  'Rule change (Dec 15, 2026): added 100-week (ETF 40%, stocks 20%) and 200-week (ETF 50%, stocks 30%) MA rules over 5 days; semis 200-week 70% now over 5 days; removed the individual-stock RSI<30 rule, which was made by mistake.';
+
+const REV7_REASON =
+  'Data fix (Dec 15, 2026): the 5-day split came to less than 1 share a day, so all 3 shares were bought at $130 on the day the plan was made. Plan removed and the buy recorded as one entry.';
 
 const REV6_PLAN_REASON =
   'Rule change (Dec 1, 2026): BB-dip is now 5% per signal. Plans keep a copy of the rule from when they started, so this in-progress plan was moved from 3% to 5% as well.';
